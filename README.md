@@ -31,7 +31,7 @@ $ dishop restore 08_Dec_2026_20:02.hop      # on the new system
 | `packages` | Explicitly installed repository packages (with the repository they came from), AUR/foreign packages, Flatpak apps and remotes, extensions of VS Code, VSCodium, Code - OSS, Cursor and Windsurf. Only names are stored, never package files. |
 | `dotfiles` | Hidden files and folders in your home directory: `~/.config`, `~/.local/share`, `~/.local/bin`, `~/.local/state`, shell rc files, fonts, themes, icons, Flatpak app config (`~/.var/app`), and browser profiles (Brave, Chrome, Chromium, Vivaldi, Edge, Opera, Firefox, LibreWolf, Zen, Floorp, Waterfox, Thunderbird). Also wallpapers and other images that your config files point to, and the targets of symlinks from dotfile managers such as stow. |
 | `system`   | Files in `/etc` that you changed (edited package config files) or added (files no package owns), `/var/lib/iwd`, enabled systemd services (template instances included), the display manager, your user groups, login shell and timezone. |
-| `secrets`  | `~/.ssh`, `~/.gnupg`, `~/.password-store`, `~/.pki`, GNOME Keyring and KWallet, saved browser passwords and cookies (so you stay logged in), `.netrc`, `.git-credentials`, the `gh`, Docker, kube, AWS and rclone credentials, and the Wi-Fi/VPN passwords of NetworkManager, iwd and WireGuard. |
+| `secrets`  | `~/.ssh`, `~/.gnupg`, `~/.password-store`, `~/.pki`, the decrypted keyring (see below), KWallet files, saved browser passwords and cookies (so you stay logged in), `.netrc`, `.git-credentials`, the `gh`, Docker, kube, AWS and rclone credentials, and the Wi-Fi/VPN passwords of NetworkManager, iwd and WireGuard. |
 
 Each section can be turned off: `--no-packages`, `--no-dotfiles`, `--no-system`, `--no-secrets`.
 
@@ -101,6 +101,32 @@ The name check is deliberately lenient: when in doubt, a folder counts as
 used. Desktop-wide files (`kdeglobals`, `gtk-3.0`, `mimeapps.list`,
 shell histories, ...) are never marked.
 
+## Keyring
+
+Browsers based on Chromium (Brave, Chrome, Vivaldi, ...) and many apps
+(VS Code, Discord, GNOME Online Accounts, ...) encrypt their saved
+passwords and tokens with a key kept in the keyring. The keyring files
+themselves are encrypted with your login password, so copying them to a
+system with another password leaves them locked and the browser cannot
+read its saved logins.
+
+dishop therefore exports the keyring **decrypted** through the Secret
+Service API (GNOME Keyring, KWallet 6, KeePassXC), stores it inside the
+encrypted `.hop` and adds every entry to the keyring of the new system,
+which is unlocked by its own login password. A locked keyring is unlocked
+first, so the desktop may show its password dialog. The keyring files
+(`~/.local/share/keyrings/*.keyring`) are then left out. Entries for the
+same app are replaced on restore, so importing twice creates no
+duplicates.
+
+The keyring service runs only inside a desktop session. If you restore
+from a text console, the restore says so; log in to the desktop afterwards
+and run `dishop restore --only keyring FILE`.
+
+When no keyring service is running during the save, or with
+`--keyring-files`, the encrypted keyring files are copied instead. They
+then unlock with the old login password only.
+
 ## Encryption
 
 When a `.hop` contains secrets (the default), its contents are encrypted
@@ -138,7 +164,8 @@ You can leave it running after the last answer. In order, it:
    into place as root. The originals go to `/var/lib/dishop/backups/<date>/`,
    and `locale-gen` / `systemctl daemon-reload` run when needed.
 3. **Leftovers**: skipped unless you keep them (see above).
-4. **Settings**: enables the services (units missing on the new system
+4. **Keyring**: adds the saved secrets to the keyring (see above).
+5. **Settings**: enables the services (units missing on the new system
    are reported and skipped), the display manager, your groups, login
    shell, timezone and user services.
 
@@ -162,10 +189,11 @@ Tips:
 - Run the restore from a text console (Ctrl+Alt+F3) rather than a running
   desktop session, then reboot. Desktop environments write their settings
   on logout and could undo part of the restore.
-- Browsers keep saved passwords encrypted with a key from GNOME
-  Keyring/KWallet. Both are restored, but the keyring unlocks with the
-  login password of the **old** system. If your new password differs,
-  change the keyring password (Seahorse or KWalletManager) to the new one.
+- After a console restore, log in to the desktop and run
+  `dishop restore --only keyring FILE` so browsers find their saved logins.
+- Restored KWallet files (or keyring files saved with `--keyring-files`)
+  unlock with the login password of the **old** system. If your new
+  password differs, change the wallet password in KWalletManager or Seahorse.
 - To try a restore without touching your real home directory:
   `HOME=/tmp/test dishop restore --only dotfiles,secrets file.hop`
 - `--dry-run` shows everything that would happen and changes nothing.
@@ -184,6 +212,7 @@ dishop info    [options] FILE     show what a .hop file contains
 |--------|---------|
 | `-o, --output PATH` | output file or directory (default `~/hops/<DD>_<Mon>_<YYYY>_<hh:mm>.hop`) |
 | `--no-packages`, `--no-dotfiles`, `--no-system`, `--no-secrets` | leave a section out |
+| `--keyring-files` | copy the encrypted keyring files instead of exporting the keyring |
 | `--encrypt` / `--no-encrypt` | force encryption on / off |
 | `--include PATH` | always save PATH (inside home, `/etc` or `/var/lib`); repeatable |
 | `--exclude PATTERN` | skip matching paths; repeatable (see patterns below) |
@@ -197,7 +226,7 @@ dishop info    [options] FILE     show what a .hop file contains
 
 | Option | Meaning |
 |--------|---------|
-| `--only LIST` / `--skip LIST` | choose sections, e.g. `--only dotfiles,secrets` |
+| `--only LIST` / `--skip LIST` | choose sections, e.g. `--only dotfiles,secrets`; `keyring` selects just the keyring |
 | `--risky` | also restore boot/package-manager files without asking |
 | `--no-rewrite-home` | keep paths of the old home directory unchanged |
 | `--keep-junk` | restore leftovers too, without asking about each one |
@@ -286,6 +315,7 @@ The code lives in a single Go package:
 | `apply_system.go` | the root helper that puts system files in place |
 | `rules.go` | default excludes, secret and risky paths, glob matching |
 | `junk.go` | leftover detection |
+| `keyring.go` | keyring export and import (Secret Service over D-Bus) |
 | `format.go`, `manifest.go` | the `.hop` file format |
 
 ## License

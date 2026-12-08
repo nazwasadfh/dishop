@@ -271,3 +271,21 @@ func TestJunkHelpers(t *testing.T) {
 		t.Error("genericHome is wrong")
 	}
 }
+
+func TestSelectSectionsKeyring(t *testing.T) {
+	all, _ := selectSections("", "")
+	if !all[restoreKeyring] || !all[secSecrets] {
+		t.Fatalf("default selection misses the keyring: %v", all)
+	}
+	only, _ := selectSections("keyring", "")
+	if !only[restoreKeyring] || only[secSecrets] || only[secDotfiles] {
+		t.Fatalf("--only keyring: %v", only)
+	}
+	skip, _ := selectSections("", "secrets")
+	if skip[restoreKeyring] {
+		t.Fatalf("--skip secrets keeps the keyring: %v", skip)
+	}
+	if !keyringFileRules.match(".local/share/keyrings/login.keyring") || keyringFileRules.match(".local/share/keyrings/user.keystore") {
+		t.Fatal("keyring file rules")
+	}
+}

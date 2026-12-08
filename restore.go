@@ -14,6 +14,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -29,7 +30,8 @@ is used. Every step is shown and confirmed before anything changes; files
 that get replaced are backed up first.
 
 Options:
-      --only LIST          restore only these sections (packages,dotfiles,system,secrets)
+      --only LIST          restore only these sections (packages,dotfiles,system,secrets),
+                           or "keyring" for just the saved keyring secrets
       --skip LIST          do not restore these sections
       --risky              also restore boot/package-manager files without asking
       --no-rewrite-home    keep paths of the old home directory as they are
@@ -65,6 +67,7 @@ type restorePlan struct {
 	packages  bool
 	dotfiles  bool
 	secrets   bool
+	keyring   bool
 	sysFiles  map[string]bool
 	services  []string
 	dm        string
@@ -176,6 +179,9 @@ func cmdRestore(args []string) error {
 	if want(secDotfiles) || want(secSecrets) {
 		rc.planHome(plan, want(secDotfiles), want(secSecrets))
 	}
+	if m.Keyring != nil && selected[restoreKeyring] {
+		rc.planKeyring(plan)
+	}
 	if !keepJunk {
 		rc.planJunk(plan)
 	}
@@ -193,6 +199,9 @@ func cmdRestore(args []string) error {
 	if err := rc.applyFiles(plan); err != nil {
 		return err
 	}
+	if plan.keyring {
+		rc.applyKeyring()
+	}
 	rc.applySettings(plan)
 
 	step("Finished")
@@ -207,7 +216,7 @@ func cmdRestore(args []string) error {
 		info("replaced system files were copied to %s/", systemBackupRoot)
 	}
 	info("reboot (or at least log out and back in) to load everything")
-	if plan.secrets && m.has(secSecrets) {
+	if plan.secrets && rc.restoredKeyringFiles(plan) {
 		info("keyrings unlock with the login password of the OLD system; if it differs, change the")
 		info("keyring password (Seahorse / KWalletManager) so browsers can read their saved logins")
 	}
@@ -221,12 +230,18 @@ func mustHomeRe(oldHome string) *regexp.Regexp {
 }
 
 func (p *restorePlan) any() bool {
-	return p.packages || p.dotfiles || p.secrets || len(p.sysFiles) > 0 || len(p.services) > 0 ||
+	return p.packages || p.dotfiles || p.secrets || p.keyring || len(p.sysFiles) > 0 || len(p.services) > 0 ||
 		p.dm != "" || len(p.groups) > 0 || p.shell != "" || p.timezone != "" || len(p.userUnits) > 0
 }
 
+// restoreKeyring can be chosen with --only/--skip like a section. It belongs
+// to the secrets section, but can be restored on its own: the keyring service
+// only runs inside a desktop session, while files are best restored from a console.
+const restoreKeyring = "keyring"
+
 func selectSections(only, skip string) (map[string]bool, error) {
 	sel := map[string]bool{}
+	targets := append(slices.Clone(allSections), restoreKeyring)
 	parse := func(list string) ([]string, error) {
 		var res []string
 		for _, s := range strings.Split(list, ",") {
@@ -234,8 +249,8 @@ func selectSections(only, skip string) (map[string]bool, error) {
 			if s == "" {
 				continue
 			}
-			if !contains(allSections, s) {
-				return nil, fmt.Errorf("unknown section %q (use %s)", s, strings.Join(allSections, ", "))
+			if !contains(targets, s) {
+				return nil, fmt.Errorf("unknown section %q (use %s)", s, strings.Join(targets, ", "))
 			}
 			res = append(res, s)
 		}
@@ -246,7 +261,7 @@ func selectSections(only, skip string) (map[string]bool, error) {
 		return nil, err
 	}
 	if len(o) == 0 {
-		o = allSections
+		o = targets
 	}
 	for _, s := range o {
 		sel[s] = true
@@ -257,6 +272,9 @@ func selectSections(only, skip string) (map[string]bool, error) {
 	}
 	for _, s := range sk {
 		delete(sel, s)
+		if s == secSecrets {
+			delete(sel, restoreKeyring)
+		}
 	}
 	return sel, nil
 }
@@ -316,6 +334,9 @@ func printOverview(file string, h Header, m *Manifest) {
 	}
 	if len(m.Home) > 0 {
 		info("home:     %d dotfiles, %d secret files, %s", dot, sec, humanSize(size))
+	}
+	if k := m.Keyring; k != nil {
+		info("keyring:  %s from %s", plural(k.Items, "secret"), strings.Join(k.Collections, ", "))
 	}
 }
 
@@ -1023,4 +1044,50 @@ func (rc *restoreCtx) run(args ...string) error {
 
 func (rc *restoreCtx) sudo(args ...string) error {
 	return rc.run(append([]string{"sudo"}, args...)...)
+}
+
+func (rc *restoreCtx) planKeyring(plan *restorePlan) {
+	step("Keyring")
+	k := rc.m.Keyring
+	info("%s saved from %s: browser password keys, app logins and tokens",
+		plural(k.Items, "secret"), strings.Join(k.Collections, ", "))
+	if !secretServiceAvailable() {
+		warn("no keyring service runs here (a text console has none); after logging in to")
+		warn("the desktop, add the secrets with: dishop restore --only keyring %s", shellJoin([]string{rc.file}))
+		return
+	}
+	plan.keyring = rc.p.ask(fmt.Sprintf("Add %s to the keyring of this system? (existing entries for the same apps are replaced)",
+		plural(k.Items, "secret")), true, nil)
+}
+
+func (rc *restoreCtx) applyKeyring() {
+	step("Restoring the keyring")
+	if rc.dry {
+		info("%s", dim(fmt.Sprintf("would add %s to the keyring", plural(rc.m.Keyring.Items, "secret"))))
+		return
+	}
+	d, err := readKeyringDump(rc.file, rc.pass)
+	if err != nil {
+		warn("keyring: %v", err)
+		return
+	}
+	info("the keyring may ask for your password")
+	added, failed, err := importKeyring(d)
+	if err != nil {
+		warn("keyring: %v", err)
+		return
+	}
+	info("keyring: %d secrets added, %d failed", added, failed)
+}
+
+// restoredKeyringFiles reports whether encrypted keyring files were restored,
+// which unlock only with the old login password.
+func (rc *restoreCtx) restoredKeyringFiles(plan *restorePlan) bool {
+	for _, f := range rc.m.Home {
+		if f.Secret && f.Type == "" && !underAny(f.Path, plan.skipHome) &&
+			(within(f.Path, ".local/share/keyrings") || within(f.Path, ".local/share/kwalletd")) {
+			return true
+		}
+	}
+	return false
 }

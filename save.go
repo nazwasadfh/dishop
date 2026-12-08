@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -31,6 +32,8 @@ Options:
       --no-dotfiles        do not save configuration files from the home directory
       --no-system          do not save /etc, services, groups, shell and timezone
       --no-secrets         do not save keys, keyrings, saved logins and Wi-Fi passwords
+      --keyring-files      copy the encrypted keyring files instead of exporting
+                           the decrypted keyring (they then need the old password)
       --encrypt            encrypt even when no secrets are saved
       --no-encrypt         do not encrypt, even with secrets (not recommended)
       --include PATH       always save PATH (in home or /etc); can be repeated
@@ -52,7 +55,7 @@ The passphrase is read from the terminal or from DISHOP_PASSPHRASE.
 type saveOptions struct {
 	output                                      string
 	noPackages, noDotfiles, noSystem, noSecrets bool
-	encrypt, noEncrypt                          bool
+	encrypt, noEncrypt, keyringFiles            bool
 	includes, excludes                          stringList
 	autoLimit                                   string
 	level                                       string
@@ -71,6 +74,7 @@ func cmdSave(args []string) error {
 	fset.BoolVar(&o.noSecrets, "no-secrets", false, "")
 	fset.BoolVar(&o.encrypt, "encrypt", false, "")
 	fset.BoolVar(&o.noEncrypt, "no-encrypt", false, "")
+	fset.BoolVar(&o.keyringFiles, "keyring-files", false, "")
 	fset.Var(&o.includes, "include", "")
 	fset.Var(&o.excludes, "exclude", "")
 	fset.StringVar(&o.autoLimit, "auto-limit", "", "")
@@ -251,6 +255,27 @@ func cmdSave(args []string) error {
 		printHomeSummary(hr, autoLimit)
 	}
 
+	var keyring *KeyringDump
+	if has(secSecrets) && !o.keyringFiles {
+		step("Exporting the keyring")
+		if o.dryRun {
+			info("%s", dim("dry run: the keyring is not read"))
+		} else if keyring, err = exportKeyring(); err != nil {
+			warn("%v; the encrypted keyring files are copied instead", err)
+			keyring = nil
+		} else {
+			m.Keyring = keyring.info()
+			info("%s from %s (%s)", plural(m.Keyring.Items, "secret"),
+				plural(len(m.Keyring.Collections), "keyring"), strings.Join(m.Keyring.Collections, ", "))
+			// The export replaces the keyring files, which would only unlock
+			// with the old password and clash with the new system's keyring.
+			if hr != nil {
+				hr.files = slices.DeleteFunc(hr.files, func(f homeFile) bool { return keyringFileRules.match(f.rel) })
+				m.Home = slices.DeleteFunc(m.Home, func(f FileEntry) bool { return keyringFileRules.match(f.Path) })
+			}
+		}
+	}
+
 	step("Looking for leftovers")
 	m.Junk = findJunk(m, hr, homeIncl)
 	if len(m.Junk) == 0 {
@@ -266,7 +291,7 @@ func cmdSave(args []string) error {
 	// Totals for the header.
 	var files int
 	var rawSize int64
-	anySecret := false
+	anySecret := keyring != nil
 	for _, f := range m.Home {
 		if f.Type == "" {
 			files++
@@ -313,7 +338,7 @@ func cmdSave(args []string) error {
 		Sections: sections, Files: files, RawSize: rawSize,
 	}
 	step("Writing %s", filepath.Base(out))
-	if err := writeHop(out, h, pass, level, m, hr, sysTar); err != nil {
+	if err := writeHop(out, h, pass, level, m, keyring, hr, sysTar); err != nil {
 		return err
 	}
 	st, err := os.Stat(out)
@@ -325,7 +350,7 @@ func cmdSave(args []string) error {
 	return nil
 }
 
-func writeHop(out string, h Header, pass string, level zstd.EncoderLevel, m *Manifest, hr *homeResult, sysTar []byte) error {
+func writeHop(out string, h Header, pass string, level zstd.EncoderLevel, m *Manifest, keyring *KeyringDump, hr *homeResult, sysTar []byte) error {
 	tmp := out + ".part"
 	os.Remove(tmp)
 	w, err := createHop(tmp, h, pass, level)
@@ -350,6 +375,20 @@ func writeHop(out string, h Header, pass string, level zstd.EncoderLevel, m *Man
 	}
 	if _, err := w.tw.Write(mj); err != nil {
 		return err
+	}
+	if keyring != nil {
+		kj, err := json.Marshal(keyring)
+		if err != nil {
+			return err
+		}
+		if err := w.tw.WriteHeader(&tar.Header{
+			Name: keyringTar, Mode: 0o600, Size: int64(len(kj)), ModTime: m.Created, Typeflag: tar.TypeReg,
+		}); err != nil {
+			return err
+		}
+		if _, err := w.tw.Write(kj); err != nil {
+			return err
+		}
 	}
 
 	prog := newProgress(h.RawSize)
