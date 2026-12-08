@@ -243,3 +243,31 @@ func TestApplySystemEntry(t *testing.T) {
 		t.Error("systemRestoreAllowed is wrong")
 	}
 }
+
+func TestJunkHelpers(t *testing.T) {
+	ix := &appIndex{set: map[string]bool{}, flatpaks: map[string]bool{}}
+	for _, n := range []string{"zsh", "kwin", "brave-bin", "r2modman-bin", "xinit", "easyeffects"} {
+		for _, v := range nameVariants(n) {
+			ix.set[v] = true
+			ix.names = append(ix.names, v)
+		}
+	}
+	for _, n := range []string{".zshrc", "kwinrc", "BraveSoftware", "r2modmanPlus-local", ".xinitrc", "com.github.wwmm.easyeffects", "ab"} {
+		if !ix.matches(n) {
+			t.Errorf("%s should match an installed app", n)
+		}
+	}
+	for _, n := range []string{"BetterDiscord", "deluge", "falkon.conf"} {
+		if ix.matches(n) {
+			t.Errorf("%s should not match", n)
+		}
+	}
+	for n, want := range map[string]bool{"a.bak": true, "x~": true, "LOG.old": true, "init.lua": false, "notes.md": false} {
+		if isBackupName(n) != want {
+			t.Errorf("isBackupName(%q) != %v", n, want)
+		}
+	}
+	if !genericHome.match(".config/kdeglobals") || !genericHome.match(".zhistory") || genericHome.match(".config/deluge") {
+		t.Error("genericHome is wrong")
+	}
+}

@@ -33,6 +33,7 @@ Options:
       --skip LIST          do not restore these sections
       --risky              also restore boot/package-manager files without asking
       --no-rewrite-home    keep paths of the old home directory as they are
+      --keep-junk          restore leftovers too, without asking about each one
   -n, --dry-run            show what would be done without changing anything
   -y, --yes                accept the default answer to every question
 
@@ -54,6 +55,9 @@ type restoreCtx struct {
 	backupDir string
 	exe       string
 	secretSet map[string]bool
+	keepJunk  bool
+	pkgPlan   *pkgPlan
+	skipPkgs  map[string]bool
 }
 
 // restorePlan is what the user agreed to.
@@ -68,17 +72,19 @@ type restorePlan struct {
 	shell     string
 	timezone  string
 	userUnits []string
+	skipHome  []string // leftover home paths the user chose not to restore
 }
 
 func cmdRestore(args []string) error {
 	var only, skip string
-	var dry, yes, risky, noRewrite bool
+	var dry, yes, risky, noRewrite, keepJunk bool
 	fset := flag.NewFlagSet("restore", flag.ContinueOnError)
 	fset.Usage = func() { fmt.Fprint(os.Stderr, restoreUsage) }
 	fset.StringVar(&only, "only", "", "")
 	fset.StringVar(&skip, "skip", "", "")
 	fset.BoolVar(&risky, "risky", false, "")
 	fset.BoolVar(&noRewrite, "no-rewrite-home", false, "")
+	fset.BoolVar(&keepJunk, "keep-junk", false, "")
 	fset.BoolVar(&dry, "n", false, "")
 	fset.BoolVar(&dry, "dry-run", false, "")
 	fset.BoolVar(&yes, "y", false, "")
@@ -142,7 +148,7 @@ func cmdRestore(args []string) error {
 
 	rc := &restoreCtx{
 		m: m, file: file, pass: pass, p: newPrompter(yes || dry), dry: dry, yes: yes,
-		risky: risky, home: home, user: u.Username, oldHome: m.Host.Home, exe: exe,
+		risky: risky, keepJunk: keepJunk, skipPkgs: map[string]bool{}, home: home, user: u.Username, oldHome: m.Host.Home, exe: exe,
 		backupDir: filepath.Join(home, ".local/share/dishop/backups", time.Now().Format("2006-01-02_15-04-05")),
 		secretSet: map[string]bool{},
 	}
@@ -169,6 +175,9 @@ func cmdRestore(args []string) error {
 	}
 	if want(secDotfiles) || want(secSecrets) {
 		rc.planHome(plan, want(secDotfiles), want(secSecrets))
+	}
+	if !keepJunk {
+		rc.planJunk(plan)
 	}
 	if !plan.any() {
 		fmt.Println("Nothing to do.")
@@ -313,6 +322,7 @@ func printOverview(file string, h Header, m *Manifest) {
 func (rc *restoreCtx) planPackages(plan *restorePlan) {
 	step("Packages")
 	pp := computePkgPlan(rc.m.Packages)
+	rc.pkgPlan = pp
 	ext := 0
 	for _, e := range pp.editors {
 		ext += len(e)
@@ -440,6 +450,83 @@ func (rc *restoreCtx) planSystem(plan *restorePlan, secrets bool) {
 	}
 }
 
+// planJunk asks about every saved item that looks like a leftover. The
+// default answer is to skip it.
+func (rc *restoreCtx) planJunk(plan *restorePlan) {
+	var items []JunkItem
+	for _, j := range rc.m.Junk {
+		switch j.Kind {
+		case junkHome:
+			if !plan.dotfiles && !plan.secrets {
+				continue
+			}
+		case junkSystem:
+			if !anyUnder(plan.sysFiles, j.Path) {
+				continue
+			}
+		case junkPackage:
+			if !plan.packages || rc.pkgPlan == nil || !(contains(rc.pkgPlan.repo, j.Path) || contains(rc.pkgPlan.aur, j.Path)) {
+				continue
+			}
+		default:
+			continue
+		}
+		items = append(items, j)
+	}
+	if len(items) == 0 {
+		return
+	}
+
+	step("Probably unnecessary")
+	info("%s look like leftovers. Answer y to restore one anyway;", plural(len(items), "saved item"))
+	info("a = restore this and all remaining, s = skip this and all remaining.")
+	var skipped int
+	var skippedSize int64
+	sticky := 0 // 1: keep all remaining, 2: skip all remaining
+	for _, j := range items {
+		keep := sticky == 1
+		if sticky == 0 {
+			keep, sticky = rc.p.askItem("  " + j.describe() + " restore?")
+		}
+		if keep {
+			continue
+		}
+		skipped++
+		skippedSize += j.Size
+		switch j.Kind {
+		case junkHome:
+			plan.skipHome = append(plan.skipHome, j.Path)
+		case junkSystem:
+			for p := range plan.sysFiles {
+				if within(p, j.Path) {
+					delete(plan.sysFiles, p)
+				}
+			}
+		case junkPackage:
+			rc.skipPkgs[j.Path] = true
+		}
+	}
+	info("skipping %s (%s)", plural(skipped, "leftover"), humanSize(skippedSize))
+}
+
+func underAny(rel string, dirs []string) bool {
+	for _, d := range dirs {
+		if within(rel, d) {
+			return true
+		}
+	}
+	return false
+}
+
+func anyUnder(set map[string]bool, dir string) bool {
+	for p := range set {
+		if within(p, dir) {
+			return true
+		}
+	}
+	return false
+}
+
 func (rc *restoreCtx) planHome(plan *restorePlan, dotfiles, secrets bool) {
 	step("Home directory")
 	type stat struct {
@@ -553,6 +640,9 @@ func (rc *restoreCtx) applyFiles(plan *restorePlan) error {
 		case strings.HasPrefix(name, "home/"):
 			rel := strings.TrimPrefix(name, "home/")
 			secret := rc.secretSet[rel]
+			if underAny(rel, plan.skipHome) {
+				continue
+			}
 			if (secret && !plan.secrets) || (!secret && !plan.dotfiles) {
 				continue
 			}

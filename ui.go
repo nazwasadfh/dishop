@@ -105,6 +105,39 @@ func (p *prompter) ask(question string, def bool, list func()) bool {
 	}
 }
 
+// askItem asks about one item of a series. Besides y and n the user can
+// answer a (yes to this and all remaining) or s (no to this and all
+// remaining); sticky is then 1 or 2. The default answer is no.
+func (p *prompter) askItem(question string) (keep bool, sticky int) {
+	mark := paint("1;34", "?")
+	if p.yes {
+		fmt.Printf("%s %s [y/N/a/s] %s\n", mark, question, dim("no"))
+		return false, 0
+	}
+	for {
+		fmt.Printf("%s %s [y/N/a/s] ", mark, question)
+		line, err := p.in.ReadString('\n')
+		if err != nil && line == "" {
+			fmt.Println()
+			return false, 2
+		}
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "", "n", "no":
+			return false, 0
+		case "y", "yes":
+			return true, 0
+		case "a", "all":
+			return true, 1
+		case "s", "skip":
+			return false, 2
+		case "q", "quit":
+			fmt.Println("aborted")
+			os.Exit(130)
+		}
+		fmt.Println("   answer y (restore), n (skip), a (restore all remaining), s (skip all remaining) or q (quit)")
+	}
+}
+
 // readPassphrase reads a passphrase from DISHOP_PASSPHRASE or the terminal.
 // With confirm set the user has to type it twice.
 func readPassphrase(confirm bool) (string, error) {

@@ -157,6 +157,16 @@ func computePkgPlan(p *Packages) *pkgPlan {
 	return pp
 }
 
+func withoutSet(list []string, skip map[string]bool) []string {
+	var res []string
+	for _, s := range list {
+		if !skip[s] {
+			res = append(res, s)
+		}
+	}
+	return res
+}
+
 func hasFlatpak() bool { return have("flatpak") }
 
 func contains(list []string, s string) bool {
@@ -182,6 +192,8 @@ func (rc *restoreCtx) applyPackages(p *Packages) {
 		warn("system upgrade failed: %v", err)
 	}
 	pp := computePkgPlan(p) // the databases may have changed
+	pp.repo = withoutSet(pp.repo, rc.skipPkgs)
+	pp.aur = withoutSet(pp.aur, rc.skipPkgs)
 
 	if len(pp.repo) > 0 {
 		args := append([]string{"pacman", "-S", "--needed"}, noconfirm...)

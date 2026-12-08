@@ -17,15 +17,17 @@ Options:
       --header      show only the unencrypted header (no passphrase needed)
       --files       list every saved file
       --packages    list every saved package
+      --junk        list the saved items that look unnecessary
 `
 
 func cmdInfo(args []string) error {
-	var headerOnly, files, packages bool
+	var headerOnly, files, packages, junk bool
 	fset := flag.NewFlagSet("info", flag.ContinueOnError)
 	fset.Usage = func() { fmt.Fprint(os.Stderr, infoUsage) }
 	fset.BoolVar(&headerOnly, "header", false, "")
 	fset.BoolVar(&files, "files", false, "")
 	fset.BoolVar(&packages, "packages", false, "")
+	fset.BoolVar(&junk, "junk", false, "")
 	pos, err := parseArgs(fset, args)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -69,6 +71,16 @@ func cmdInfo(args []string) error {
 		info("skipped when saving:")
 		for _, s := range m.Skipped {
 			info("  >%8s  ~/%s (%s)", humanSize(s.Size), s.Path, s.Reason)
+		}
+	}
+
+	if len(m.Junk) > 0 {
+		info("leftovers: %s look unnecessary (see --junk)", plural(len(m.Junk), "item"))
+	}
+	if junk {
+		step("Probably unnecessary")
+		for _, j := range m.Junk {
+			fmt.Println("   " + j.describe())
 		}
 	}
 

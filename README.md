@@ -64,6 +64,43 @@ Browser profiles, keyrings, fonts, themes and `~/.local/bin` are exempt
 from this rule. Use `--include ~/.minecraft` to keep a folder anyway, or
 `--auto-limit 0` to turn the rule off.
 
+## Leftovers (anti-junk)
+
+Old systems collect leftovers. While saving, dishop marks items that are
+probably not needed anymore:
+
+- **app folders without an app**: a child of `~/.config`, `~/.local/share`,
+  `~/.local/state`, or a hidden folder in `~`, whose name matches no
+  installed package, no program in `PATH`, no desktop entry and no Flatpak
+  (for example `~/.config/deluge` after uninstalling Deluge)
+- **Flatpak data** in `~/.var/app/<id>` of apps that are not installed
+- **backup and temporary copies**: `*.bak`, `*.old`, `*.orig`, `*.save`, `*~`, ...
+- **/etc leftovers**: files and folders no package owns and no installed app uses, plus backup copies such as `/etc/default/grub.bak`
+- **packages**: `-debug` packages, and explicitly installed packages
+  that nothing depends on and whose programs have not run for six months.
+  The last check relies on file access times, so it is skipped when `/usr`
+  is mounted with `noatime`.
+
+Leftovers are still saved, so nothing is lost. During the restore, dishop
+lists each one with the reason, its size and when it last changed, and
+asks whether to restore it. The default is **no**:
+
+```
+:: Probably unnecessary
+   66 saved items look like leftovers. Answer y to restore one anyway;
+   a = restore this and all remaining, s = skip this and all remaining.
+?   ~/.config/deluge (no installed app matches this name, 6 files, 5.8 KiB, last changed Jul 2026) restore? [y/N/a/s]
+?   ~/.config/starship.toml.bak (backup or temporary copy, 2.4 KiB, last changed Nov 2026) restore? [y/N/a/s]
+?   package yay-bin-debug (debug symbols) restore? [y/N/a/s]
+```
+
+With `--yes` all leftovers are skipped. `--keep-junk` restores them
+without asking. `dishop info --junk FILE` lists them.
+
+The name check is deliberately lenient: when in doubt, a folder counts as
+used. Desktop-wide files (`kdeglobals`, `gtk-3.0`, `mimeapps.list`,
+shell histories, ...) are never marked.
+
 ## Encryption
 
 When a `.hop` contains secrets (the default), its contents are encrypted
@@ -100,7 +137,8 @@ You can leave it running after the last answer. In order, it:
    alone, so running a restore twice is safe. System files are copied
    into place as root. The originals go to `/var/lib/dishop/backups/<date>/`,
    and `locale-gen` / `systemctl daemon-reload` run when needed.
-3. **Settings**: enables the services (units missing on the new system
+3. **Leftovers**: skipped unless you keep them (see above).
+4. **Settings**: enables the services (units missing on the new system
    are reported and skipped), the display manager, your groups, login
    shell, timezone and user services.
 
@@ -162,6 +200,7 @@ dishop info    [options] FILE     show what a .hop file contains
 | `--only LIST` / `--skip LIST` | choose sections, e.g. `--only dotfiles,secrets` |
 | `--risky` | also restore boot/package-manager files without asking |
 | `--no-rewrite-home` | keep paths of the old home directory unchanged |
+| `--keep-junk` | restore leftovers too, without asking about each one |
 | `-n, --dry-run` | show what would be done |
 | `-y, --yes` | accept the default answer to every question |
 
@@ -172,6 +211,7 @@ dishop info    [options] FILE     show what a .hop file contains
 | `--header` | show the unencrypted header only (no passphrase) |
 | `--files` | list every saved file (secret and risky ones are marked) |
 | `--packages` | list every saved package |
+| `--junk` | list the saved items that look unnecessary |
 
 ### Patterns
 
@@ -245,6 +285,7 @@ The code lives in a single Go package:
 | `restore.go` | `dishop restore` |
 | `apply_system.go` | the root helper that puts system files in place |
 | `rules.go` | default excludes, secret and risky paths, glob matching |
+| `junk.go` | leftover detection |
 | `format.go`, `manifest.go` | the `.hop` file format |
 
 ## License

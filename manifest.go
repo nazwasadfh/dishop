@@ -24,6 +24,8 @@ type Manifest struct {
 	System   *SystemInfo  `json:"system,omitempty"`
 	Home     []FileEntry  `json:"home,omitempty"`
 	Skipped  []SkippedDir `json:"skipped,omitempty"`
+	// Junk lists saved items that are probably not needed anymore.
+	Junk []JunkItem `json:"junk,omitempty"`
 }
 
 func (m *Manifest) has(section string) bool {

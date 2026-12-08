@@ -251,6 +251,18 @@ func cmdSave(args []string) error {
 		printHomeSummary(hr, autoLimit)
 	}
 
+	step("Looking for leftovers")
+	m.Junk = findJunk(m, hr, homeIncl)
+	if len(m.Junk) == 0 {
+		info("nothing looks unnecessary")
+	} else {
+		var size int64
+		for _, j := range m.Junk {
+			size += j.Size
+		}
+		info("%s (%s) look unnecessary; restore will ask about each of them", plural(len(m.Junk), "item"), humanSize(size))
+	}
+
 	// Totals for the header.
 	var files int
 	var rawSize int64

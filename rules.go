@@ -19,7 +19,7 @@ var defaultHomeExcludes = []string{
 	"DawnWebGPUCache", "ShaderCache", "shader-cache", "CachedData",
 	"CachedExtensions", "CachedExtensionVSIXs", "CachedProfilesData",
 	"Service Worker", "blob_storage", "IndexedDB", "File System",
-	"Crashpad", "Crash Reports", "crashes", "minidumps", "logs", "*.log", "*.log.[0-9]",
+	"Crashpad", "Crash Reports", "crashes", "minidumps", "logs", "*.log", "*.log.[0-9]", "LOG", "LOG.old",
 	"node_modules", "__pycache__", "*.pyc", ".pytest_cache", ".mypy_cache", ".ruff_cache",
 	"*.swp", "*.hop", "*.hop.part", "*cache", "*Cache", "*.cache", "*cache.sqlite*",
 	".tmp", "tmp", "temp", "Temp",
